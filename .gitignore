@@ -1,0 +1,64 @@
+# ============================================
+# Voice-to-Clean-Text & Pronunciation Coach
+# Casual student project — keep secrets & big
+# audio files out of GitHub.
+# ============================================
+
+# --- Environment / secrets ---
+.env
+.env.local
+*.env
+# any file that looks like it holds keys/secrets
+*key*
+*secret*
+*token*
+credentials.json
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+env/
+.env/
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.pytest_cache/
+*.egg-info/
+*.egg
+dist/
+build/
+
+# --- Audio recordings (temp / user-generated) ---
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.aac
+*.webm
+recordings/
+temp_audio/
+*.tmp
+
+# --- OS junk ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- IDE / editor ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- Misc ---
+*.log
+*.sqlite
+*.db
+
