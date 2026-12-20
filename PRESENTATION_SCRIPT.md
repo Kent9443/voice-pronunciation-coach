@@ -19,9 +19,9 @@
 
 ### Slide 3 — The Solution (`~40 sec`)
 > "That's what **SpeakClean** does, in four super simple steps.  
-> First, you pick **English** or **Mandarin** and record a short clip right from your browser mic — or upload an audio file as a backup.  
+> First, you pick **English** or **Mandarin**, choose **Chill chat** or **Presentation polish**, and record a short clip right from your browser mic — or upload a file or click **Try sample** if you don't have a mic handy.  
 > Second, instead of chaining a separate speech-to-text model to a chatbot, it sends your audio straight to a multimodal AI model, **Gemini 2.5 Flash**, which listens to the actual sound of your voice.  
-> Third, it gives you a **Smooth version** — fixing clunky wording so it sounds relaxed and natural, not robotic.  
+> Third, it gives you a **Smooth version** — fixing clunky wording so it sounds natural, plus a **Hear smooth version** button using browser speech synthesis so you can listen and shadow it right away.  
 > And fourth, it gives you **2 quick fixes** — just two specific words, tones, or stressed syllables to tweak next time, so you don't get overwhelmed by a wall of red marks."
 
 ### Slide 4 — Tech Stack & Architecture (`~45 sec`)
@@ -43,7 +43,7 @@
 > And third, using structured JSON output from Gemini completely solved the problem of the AI rambling or breaking our UI layout."
 
 ### Slide 7 — Future Ideas & Wrap-Up (`~25 sec`)
-> "If I keep building SpeakClean after this class, there are three things I'd love to add: a **Play Back** button using text-to-speech so you can hear and shadow the smooth version, **more languages and tone presets** like casual chat vs. presentation mode, and a lightweight local watchlist of your own tricky words.  
+> "If I keep building SpeakClean after this class, there are three things I'd love to add: **guided daily prompts** so you always have a quick 10-second topic to practice, **more languages** like Japanese or Spanish using the same modular prompt design, and a lightweight local watchlist of your own tricky words.  
 > That's **SpeakClean** — thanks for listening! If anyone wants to test a quick sentence up here or ask a question, I'd love to hear it."
 
 ---

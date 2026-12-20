@@ -4,7 +4,7 @@ SpeakClean — Gemini multimodal audio coaching + Demo Mode fallback.
 Sends short voice clips directly as in-memory audio bytes to Gemini
 and returns a structured 3-part result:
   1. What you said (raw transcript)
-  2. Smooth version (natural, non-robotic phrasing)
+  2. Smooth version (natural, non-robotic phrasing matching chosen tone)
   3. 2 quick pronunciation fixes
 """
 
@@ -25,6 +25,10 @@ except ImportError:  # pragma: no cover - fallback if python-dotenv isn't instal
 load_dotenv()
 
 MODEL_NAME = "gemini-2.5-flash"
+
+TONE_CHILL = "Chill chat"
+TONE_PRESENTATION = "Presentation polish"
+TONE_CHOICES = [TONE_CHILL, TONE_PRESENTATION]
 
 PLACEHOLDER_KEYS = {
     "",
@@ -52,8 +56,8 @@ class CoachingSchema(BaseModel):
     )
     smoother_phrasing: str = Field(
         description=(
-            "A natural, relaxed rewrite that fixes awkward grammar or word choice "
-            "without sounding stiff or robotic."
+            "A natural rewrite matching the requested tone that fixes awkward "
+            "grammar or word choice without sounding stiff or robotic."
         )
     )
     pronunciation_tips: list[str] = Field(
@@ -92,9 +96,40 @@ def guess_mime_type(filepath: str) -> str:
     return guessed if guessed and guessed.startswith("audio/") else "audio/wav"
 
 
-def _demo_response(language: str, reason: str) -> CoachingResult:
-    """Return friendly sample coaching so the app works even without an API key."""
-    if "mandarin" in language.lower():
+def _is_presentation_tone(tone: str) -> bool:
+    return "presentation" in (tone or "").lower()
+
+
+def get_demo_result(
+    language: str = "English",
+    tone: str = TONE_CHILL,
+    reason: str | None = None,
+) -> CoachingResult:
+    """
+    Return friendly sample coaching with ZERO API calls.
+    Used both by the one-click 'Try sample (no mic)' button and automatic Demo Mode.
+    """
+    is_mandarin = "mandarin" in (language or "").lower()
+    is_presentation = _is_presentation_tone(tone)
+
+    default_note = (
+        f"Sample preview ({language} · {tone}) — no mic or API key needed. "
+        "Try clicking 'Hear smooth version' below!"
+    )
+    status_note = reason or default_note
+
+    if is_mandarin:
+        if is_presentation:
+            return CoachingResult(
+                transcript="大家好，今天我想介绍我的AI项目，它可以帮大家练习说中文和英文。",
+                smoother_phrasing="大家好，今天我来分享我的AI期末项目——它能帮我们更轻松、自然地练习中英文口语。",
+                pronunciation_tips=[
+                    "\"项目\" (xiàngmù): keep the 4th tone crisp on both syllables so it lands cleanly for an audience.",
+                    "\"介绍\" (jièshào): curl your tongue gently on shào (not sào) so the retroflex sound stays clear.",
+                ],
+                is_demo=True,
+                status_note=status_note,
+            )
         return CoachingResult(
             transcript="我今天去图书馆学习，但是我觉得很累，所以我想早点回家。",
             smoother_phrasing="我今天去图书馆看书了，不过有点累，想早点回去休息。",
@@ -103,7 +138,19 @@ def _demo_response(language: str, reason: str) -> CoachingResult:
                 "\"所以\" (suǒyǐ): when two 3rd tones sit together, pronounce suǒ like a 2nd tone (suóyǐ) for smoother flow.",
             ],
             is_demo=True,
-            status_note=reason,
+            status_note=status_note,
+        )
+
+    if is_presentation:
+        return CoachingResult(
+            transcript="Uh, today I want to show my AI project, it help student practice speaking better without stress.",
+            smoother_phrasing="Today I'd like to walk you through my AI project — it helps students practice speaking clearly without the pressure.",
+            pronunciation_tips=[
+                "\"project\" (PRAH-jekt): hit the first syllable firmly and release the final 't' cleanly so it carries across the room.",
+                "\"practice\" (PRAK-tis): keep a short pause before 'without the pressure' to give your sentence natural pacing.",
+            ],
+            is_demo=True,
+            status_note=status_note,
         )
 
     return CoachingResult(
@@ -114,31 +161,49 @@ def _demo_response(language: str, reason: str) -> CoachingResult:
             "\"interesting\" (IN-truh-sting): stress the first syllable and keep the middle quick so it flows naturally.",
         ],
         is_demo=True,
-        status_note=reason,
+        status_note=status_note,
     )
 
 
-def _build_prompt(language: str) -> str:
-    """Build a casual, encouraging coaching prompt for the selected language."""
-    if "mandarin" in language.lower():
+def _build_prompt(language: str, tone: str = TONE_CHILL) -> str:
+    """Build a casual, encouraging coaching prompt for the selected language and tone."""
+    is_mandarin = "mandarin" in (language or "").lower()
+    is_presentation = _is_presentation_tone(tone)
+
+    if is_presentation:
+        tone_rule = (
+            "Tone target: PRESENTATION POLISH — clear, confident, easy to speak aloud "
+            "in front of a class or demo audience, with clean transitions, while still "
+            "sounding human (never stiff or corporate)."
+        )
+    else:
+        tone_rule = (
+            "Tone target: CHILL CHAT — relaxed, everyday phrasing like how a friendly "
+            "college student actually talks to friends (never textbook or robotic)."
+        )
+
+    if is_mandarin:
         lang_guidance = (
             "The user is practicing spoken Mandarin Chinese.\n"
             "- Write `transcript` in Simplified Chinese matching what they actually said.\n"
-            "- Write `smoother_phrasing` in natural, everyday spoken Mandarin (chill college-student vibe, not stiff textbook Chinese).\n"
-            "- Give exactly 2 quick pronunciation tips focused on specific words they said—mention tones, pinyin, or sounds (like zh/ch/sh vs z/c/s or tone sandhi) in friendly English with pinyin."
+            "- Write `smoother_phrasing` in natural spoken Mandarin matching the tone target below.\n"
+            "- Give exactly 2 quick pronunciation tips focused on specific words they said — "
+            "mention tones, pinyin, or sounds (like zh/ch/sh vs z/c/s or tone sandhi) in friendly English with pinyin."
         )
     else:
         lang_guidance = (
             "The user is practicing spoken English.\n"
             "- Write `transcript` faithfully matching what they actually said (including small slips if audible).\n"
-            "- Write `smoother_phrasing` as a natural, casual-confident rewrite (how a friendly college student would say it—never robotic or corporate).\n"
-            "- Give exactly 2 quick pronunciation tips focused on specific words, syllable stress, vowel/consonant sounds, or pacing from their clip."
+            "- Write `smoother_phrasing` in natural spoken English matching the tone target below.\n"
+            "- Give exactly 2 quick pronunciation tips focused on specific words, syllable stress, "
+            "vowel/consonant sounds, or pacing from their clip."
         )
 
     return (
         "You are SpeakClean, a chill, encouraging speaking and pronunciation coach "
         "built for low-pressure practice.\n"
         f"{lang_guidance}\n"
+        f"{tone_rule}\n"
         "Keep every tip short (1–2 sentences max), specific, and kind. "
         "If the audio is mostly silence or unintelligible, say so gently in the transcript "
         "and give 2 helpful mic/speaking tips."
@@ -149,17 +214,19 @@ def analyze_audio(
     audio_bytes: bytes,
     mime_type: str,
     language: str = "English",
+    tone: str = TONE_CHILL,
 ) -> CoachingResult:
     """
     Analyze an audio clip with Gemini and return a 3-part CoachingResult.
     Automatically falls back to Demo Mode if no GEMINI_API_KEY is set.
     """
     if not has_live_api_key():
-        return _demo_response(
+        return get_demo_result(
             language=language,
+            tone=tone,
             reason=(
-                "Demo Mode: no `GEMINI_API_KEY` found in `.env` (or Space Secrets). "
-                "Showing sample feedback so you can preview the layout!"
+                f"Demo Mode ({language} · {tone}): no `GEMINI_API_KEY` found in `.env` "
+                "(or Space Secrets). Showing sample feedback so you can preview the layout!"
             ),
         )
 
@@ -173,7 +240,7 @@ def analyze_audio(
         response = client.models.generate_content(
             model=MODEL_NAME,
             contents=[
-                _build_prompt(language),
+                _build_prompt(language, tone),
                 types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
             ],
             config=types.GenerateContentConfig(
@@ -189,14 +256,14 @@ def analyze_audio(
         parsed = CoachingSchema.model_validate_json(response.text)
         tips = [tip.strip() for tip in parsed.pronunciation_tips if tip.strip()]
         while len(tips) < 2:
-            tips.append("Try slowing down slightly on tricky words—clarity beats speed.")
+            tips.append("Try slowing down slightly on tricky words — clarity beats speed.")
 
         return CoachingResult(
             transcript=parsed.transcript.strip(),
             smoother_phrasing=parsed.smoother_phrasing.strip(),
             pronunciation_tips=tips[:2],
             is_demo=False,
-            status_note=f"Live AI feedback ready ({MODEL_NAME}).",
+            status_note=f"Live AI feedback ready ({MODEL_NAME} · {tone}).",
         )
 
     except Exception as exc:
@@ -221,7 +288,7 @@ def analyze_audio(
             smoother_phrasing="—",
             pronunciation_tips=[
                 "Double-check that your clip has clear speech and is under ~1 minute.",
-                "If you're running a live demo and Wi-Fi drops, remove the key temporarily to show Demo Mode.",
+                "If you're running a live demo and Wi-Fi drops, click 'Try sample (no mic)' to keep going.",
             ],
             is_demo=False,
             status_note=friendly_err,
