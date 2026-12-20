@@ -42,7 +42,7 @@ python app.py
 ```text
 voice/
 ├── app.py                        # Gradio UI, static prompts, browser TTS, temp-file cleanup
-├── coach.py                      # Gemini 2.5 Flash multimodal audio call + Demo Mode fallback
+├── coach.py                      # Gemini 3.5 Flash Lite multimodal audio call + Demo Mode fallback
 ├── requirements.txt              # Minimal dependencies (gradio, google-genai, python-dotenv, pydantic)
 ├── .env.example                  # Safe env template (real .env is git-ignored)
 ├── DEPLOY.md                     # Free Hugging Face Spaces + Gradio --share guide

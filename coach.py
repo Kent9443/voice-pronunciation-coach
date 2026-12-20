@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - fallback if python-dotenv isn't instal
 
 load_dotenv()
 
-MODEL_NAME = "gemini-2.5-flash"
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 
 TONE_CHILL = "Chill chat"
 TONE_PRESENTATION = "Presentation polish"
@@ -61,8 +61,6 @@ class CoachingSchema(BaseModel):
         )
     )
     pronunciation_tips: list[str] = Field(
-        min_length=2,
-        max_length=2,
         description="Exactly 2 short, encouraging, specific pronunciation tips.",
     )
 
@@ -73,7 +71,9 @@ class CoachingResult:
     smoother_phrasing: str
     pronunciation_tips: list[str]
     is_demo: bool = False
+    is_error: bool = False
     status_note: str = ""
+    error_detail: str = ""
 
 
 def get_api_key() -> str:
@@ -87,13 +87,44 @@ def has_live_api_key() -> bool:
     return get_api_key().lower() not in PLACEHOLDER_KEYS
 
 
-def guess_mime_type(filepath: str) -> str:
-    """Pick an audio MIME type based on file extension."""
+def _sniff_mime_from_bytes(audio_bytes: bytes | None) -> str | None:
+    """Detect common audio formats from header magic bytes if extension is missing/ambiguous."""
+    if not audio_bytes or len(audio_bytes) < 12:
+        return None
+    header = audio_bytes[:12]
+    if header.startswith(b"ID3") or (header[0] == 0xFF and (header[1] & 0xE0) == 0xE0):
+        return "audio/mpeg"
+    if header.startswith(b"RIFF") and header[8:12] == b"WAVE":
+        return "audio/wav"
+    if header.startswith(b"OggS"):
+        return "audio/ogg"
+    if header.startswith(b"fLaC"):
+        return "audio/flac"
+    if header[4:8] == b"ftyp":
+        return "audio/mp4"
+    if header.startswith(b"\x1a\x45\xdf\xa3"):
+        return "audio/webm"
+    return None
+
+
+def guess_mime_type(filepath: str, audio_bytes: bytes | None = None) -> str:
+    """Pick an audio MIME type from magic bytes first, then file extension."""
+    sniffed = _sniff_mime_from_bytes(audio_bytes)
+    if sniffed:
+        return sniffed
     ext = os.path.splitext(filepath)[1].lower()
     if ext in MIME_OVERRIDES:
         return MIME_OVERRIDES[ext]
     guessed, _ = mimetypes.guess_type(filepath)
     return guessed if guessed and guessed.startswith("audio/") else "audio/wav"
+
+
+def _sanitize_error(exc: Exception, api_key: str = "") -> str:
+    """Return exact exception type + message while redacting any API key if present."""
+    raw = f"{type(exc).__name__}: {exc}"
+    if api_key and api_key in raw:
+        raw = raw.replace(api_key, "[REDACTED_API_KEY]")
+    return raw
 
 
 def _is_presentation_tone(tone: str) -> bool:
@@ -267,29 +298,24 @@ def analyze_audio(
         )
 
     except Exception as exc:
-        err_text = str(exc).lower()
+        exact_err = _sanitize_error(exc, api_key=api_key)
+        err_text = exact_err.lower()
         if "api_key" in err_text or "api key" in err_text or "401" in err_text or "403" in err_text:
-            friendly_err = (
-                "Couldn't verify your `GEMINI_API_KEY` — double-check `.env` (or Space Secrets) "
-                "and make sure the key is active."
-            )
+            hint = "Double-check your `GEMINI_API_KEY` in `.env` (or Space Secrets) and make sure it's active."
         elif "429" in err_text or "quota" in err_text or "rate" in err_text:
-            friendly_err = (
-                "Hit the free-tier rate limit for a moment — wait a few seconds and try again!"
-            )
+            hint = "Hit the free-tier rate limit for a moment — wait a few seconds and try again."
         else:
-            friendly_err = (
-                f"Something hiccuped talking to Gemini ({type(exc).__name__}). "
-                "Check your internet connection or try a shorter clip."
-            )
+            hint = "Check your internet connection, audio format, or model access."
 
         return CoachingResult(
-            transcript="—",
-            smoother_phrasing="—",
+            transcript=f"[Error] {exact_err}",
+            smoother_phrasing=f"Could not generate smooth version ({hint})",
             pronunciation_tips=[
-                "Double-check that your clip has clear speech and is under ~1 minute.",
-                "If you're running a live demo and Wi-Fi drops, click 'Try sample (no mic)' to keep going.",
+                f"Exact error: `{exact_err}`",
+                "Try uploading via the backup file box below (or click 'Try sample (no mic)' to test the UI).",
             ],
             is_demo=False,
-            status_note=friendly_err,
+            is_error=True,
+            status_note=f"{hint} (`{exact_err}`)",
+            error_detail=exact_err,
         )

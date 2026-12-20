@@ -87,7 +87,7 @@ SPEAK_SMOOTH_JS = """
 (smoothText, resultLanguage) => {
     const text = (smoothText || "").trim();
     const langLabel = resultLanguage || "English";
-    if (!text || text === "—") {
+    if (!text || text === "—" || text.startsWith("[Error]") || text.startsWith("Could not ")) {
         return [
             "**Audio tip:** Run a clip (or click *Try sample*) first so there's a smooth version to play!",
             langLabel,
@@ -244,19 +244,41 @@ def run_demo_sample(language: str, tone: str) -> tuple[str, str, str, str, str, 
     )
 
 
+def _extract_filepath(raw_input) -> str | None:
+    """Safely extract a file path from Gradio Audio/File inputs (str, PathLike, or dict)."""
+    if not raw_input:
+        return None
+    if isinstance(raw_input, (str, os.PathLike)):
+        path_str = os.fspath(raw_input).strip()
+        return path_str or None
+    if isinstance(raw_input, dict):
+        for key in ("path", "name"):
+            val = raw_input.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return None
+
+
 def coach_clip(
-    audio_path: str | None,
+    audio_input_val,
+    backup_file_val,
     language: str,
     tone: str = TONE_CHILL,
 ):
     """
-    Read temp audio bytes, call the Gemini coach, delete the temp file in `finally:`,
-    clear the audio widget via `gr.update(value=None)`, and sync result language state
-    so TTS playback always matches the smooth text currently on screen.
+    Read temp audio bytes from either gr.Audio or the fallback gr.File uploader,
+    call the Gemini coach, delete temp files in `finally:`, clear both upload widgets
+    via `gr.update(value=None)`, and surface exact errors directly in the UI instead
+    of leaving blank / '—' boxes.
     """
-    if not audio_path:
+    primary_path = _extract_filepath(audio_input_val)
+    backup_path = _extract_filepath(backup_file_val)
+    chosen_path = primary_path or backup_path
+
+    if not chosen_path:
         return (
-            "No audio yet — hit the mic button and say a quick sentence (or click *Try sample*).",
+            "No audio yet — record a quick clip, drop an audio file above, or click *Try sample*.",
+            gr.update(),
             gr.update(),
             gr.update(),
             gr.update(),
@@ -265,45 +287,53 @@ def coach_clip(
             gr.update(),
         )
 
+    file_label = os.path.basename(chosen_path) or "clip"
+    file_size = 0
+    mime_type = "unknown"
+
     try:
-        if not os.path.isfile(audio_path):
+        if not os.path.isfile(chosen_path):
             return (
-                "That previous clip was already cleared for privacy — hit record for a fresh clip!",
-                gr.update(),
-                gr.update(),
-                gr.update(),
+                f"**Error:** Could not find `{file_label}` on disk (it may have already been cleared for privacy — try uploading or recording again).",
+                f"[Error] File not found: {file_label}",
+                "Could not read clip — please record or upload a fresh audio file.",
+                "### Troubleshooting\n\n- Record a fresh clip or drop your `.mp3`/`.wav` file into the **Backup audio file upload** box.",
+                gr.update(value=None),
                 gr.update(value=None),
                 gr.update(),
                 gr.update(),
             )
 
-        file_size = os.path.getsize(audio_path)
+        file_size = os.path.getsize(chosen_path)
         if file_size < MIN_AUDIO_BYTES:
             return (
-                "That clip looked empty — make sure your mic is allowed and speak for a couple seconds.",
-                gr.update(),
-                gr.update(),
-                gr.update(),
+                f"**Error:** `{file_label}` looks empty ({file_size} bytes) — make sure your mic is allowed or the file isn't empty.",
+                f"[Error] Audio clip too small ({file_size} bytes).",
+                "Could not analyze an empty clip — try speaking for 2–3 seconds or picking a non-empty file.",
+                "### Troubleshooting\n\n- Check browser microphone permissions.\n- Or drop a `.mp3` / `.wav` clip into the **Backup audio file upload** box.",
+                gr.update(value=None),
                 gr.update(value=None),
                 gr.update(),
                 gr.update(),
             )
 
         if file_size > MAX_AUDIO_BYTES:
+            size_mb = file_size / (1024 * 1024)
             return (
-                "Whoa, that clip is pretty big (>15 MB). Keep it short and sweet — 10 to 60 seconds works best!",
-                gr.update(),
-                gr.update(),
-                gr.update(),
+                f"**Error:** `{file_label}` is too large ({size_mb:.1f} MB > 15 MB limit). Keep clips under ~1–2 minutes!",
+                f"[Error] Audio file too large ({size_mb:.1f} MB).",
+                "Could not analyze oversized file — trim the clip under 15 MB and try again.",
+                "### Troubleshooting\n\n- Short 10–60 second clips work fastest and best.",
+                gr.update(value=None),
                 gr.update(value=None),
                 gr.update(),
                 gr.update(),
             )
 
-        with open(audio_path, "rb") as audio_file:
+        with open(chosen_path, "rb") as audio_file:
             audio_bytes = audio_file.read()
 
-        mime_type = guess_mime_type(audio_path)
+        mime_type = guess_mime_type(chosen_path, audio_bytes=audio_bytes)
         result = analyze_audio(
             audio_bytes=audio_bytes,
             mime_type=mime_type,
@@ -311,20 +341,51 @@ def coach_clip(
             tone=tone,
         )
 
+        size_kb = file_size / 1024
+        if result.is_error:
+            status_md = (
+                f"**Error (`{file_label}`, {size_kb:.1f} KB, `{mime_type}`):** {result.status_note}"
+            )
+            return (
+                status_md,
+                result.transcript,
+                result.smoother_phrasing,
+                f"### Error details\n\n- **Exact error:** `{result.error_detail}`\n- **Detected file:** `{file_label}` ({size_kb:.1f} KB, `{mime_type}`)\n- If `gr.Audio` rejected your `.mp3`, try the **Backup audio file upload** box right below it.",
+                gr.update(value=None),
+                gr.update(value=None),
+                gr.update(),
+                gr.update(),
+            )
+
         badge = "Demo Mode" if result.is_demo else "Done"
-        status_md = f"**{badge}:** {result.status_note}"
+        status_md = f"**{badge} (`{file_label}`, `{mime_type}`):** {result.status_note}"
         return (
             status_md,
             result.transcript,
             result.smoother_phrasing,
             _format_tips(result.pronunciation_tips),
             gr.update(value=None),
+            gr.update(value=None),
             language,
             language,
         )
+    except Exception as exc:
+        exact_err = f"{type(exc).__name__}: {exc}"
+        return (
+            f"**Error running clip (`{file_label}`, `{mime_type}`):** `{exact_err}`",
+            f"[Error] {exact_err}",
+            "Could not process this audio clip — see the exact error above.",
+            f"### Error details\n\n- **Exact error:** `{exact_err}`\n- Try uploading your `.mp3`/`.wav` file in the **Backup audio file upload** box below, or click **Try sample (no mic)**.",
+            gr.update(value=None),
+            gr.update(value=None),
+            gr.update(),
+            gr.update(),
+        )
     finally:
-        # Always remove temporary recording before returning to Gradio so zero audio stays on disk.
-        _safe_cleanup(audio_path)
+        # Always remove temporary recordings before returning so zero audio stays on disk.
+        _safe_cleanup(primary_path)
+        if backup_path and backup_path != primary_path:
+            _safe_cleanup(backup_path)
 
 
 def build_app() -> gr.Blocks:
@@ -383,7 +444,13 @@ def build_app() -> gr.Blocks:
             audio_input = gr.Audio(
                 sources=["microphone", "upload"],
                 type="filepath",
-                label="Record a short clip (or upload an audio file as backup)",
+                label="Record a short clip (or drop an audio file here)",
+            )
+
+            backup_file = gr.File(
+                label="Backup file upload (.mp3, .wav, .m4a, .ogg, .webm — use this if the audio box above rejects a file)",
+                file_types=[".mp3", ".wav", ".m4a", ".ogg", ".webm", ".flac", ".aac"],
+                type="filepath",
             )
 
             with gr.Row():
@@ -424,13 +491,14 @@ def build_app() -> gr.Blocks:
 
             submit_btn.click(
                 fn=coach_clip,
-                inputs=[audio_input, language_picker, tone_picker],
+                inputs=[audio_input, backup_file, language_picker, tone_picker],
                 outputs=[
                     status_banner,
                     transcript_out,
                     smooth_out,
                     tips_out,
                     audio_input,
+                    backup_file,
                     last_result_lang_state,
                     last_result_lang_client,
                 ],
