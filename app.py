@@ -2,15 +2,16 @@
 SpeakClean: AI Voice Polish & Pronunciation Coach
 
 A chill, low-pressure Gradio app for practicing English or Mandarin out loud.
-Supports local mic recording, audio file upload backup, browser TTS playback,
-tone toggle, one-click demo sample, temporary public sharing (`share=True`),
-and free hosting on Hugging Face Spaces.
+Supports local mic recording, audio file upload backup, static practice prompts,
+browser TTS playback synced to result language, tone toggle, one-click demo sample,
+temporary public sharing (`share=True`), and free hosting on Hugging Face Spaces.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import random
 
 import gradio as gr
 
@@ -34,6 +35,24 @@ load_dotenv()
 MAX_AUDIO_BYTES = 15 * 1024 * 1024  # 15 MB (~several minutes of voice audio)
 MIN_AUDIO_BYTES = 100
 
+# Pure static practice prompts — zero API calls, instant inspiration during live demos.
+PRACTICE_PROMPTS: dict[str, list[str]] = {
+    "English": [
+        "Explain your favorite app or game in one quick sentence.",
+        "Tell a friend what you did yesterday after class.",
+        "Pitch your weekend plan in 10 seconds — no overthinking.",
+        "Describe the best meal you ate this week and why it slapped.",
+        "Introduce your final project like you're explaining it to a roommate.",
+    ],
+    "Mandarin (中文)": [
+        "用一句话介绍你最喜欢吃的一道菜。(Describe your favorite dish in one sentence.)",
+        "说说你昨天放学以后做了什么。(Say what you did after class yesterday.)",
+        "用十秒钟推荐一部你最近看过的电影或剧。(Recommend a movie or show in 10 seconds.)",
+        "聊聊你这个周末最想做什么放松一下。(Share how you want to unwind this weekend.)",
+        "像跟朋友聊天一样，介绍一下你的AI项目。(Introduce your AI project like chatting with a friend.)",
+    ],
+}
+
 CUSTOM_CSS = """
 .speakclean-wrap { max-width: 780px; margin: 0 auto; }
 .speakclean-hero {
@@ -54,23 +73,30 @@ CUSTOM_CSS = """
     padding: 10px 14px;
     font-size: 0.95rem;
 }
+.prompt-box {
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 0.94rem;
+}
 """
 
 # Client-side Web Speech API playback (zero deps, zero temp files on disk).
-# Handles async voice loading in Chrome/Edge, missing zh-CN voices, and rapid clicks.
+# Reads `resultLanguage` (synced to the text on screen, not the radio widget),
+# handles async voice loading in Chrome/Edge, missing zh-CN voices, and rapid clicks.
 SPEAK_SMOOTH_JS = """
-(smoothText, language) => {
+(smoothText, resultLanguage) => {
     const text = (smoothText || "").trim();
+    const langLabel = resultLanguage || "English";
     if (!text || text === "—") {
         return [
             "**Audio tip:** Run a clip (or click *Try sample*) first so there's a smooth version to play!",
-            language,
+            langLabel,
         ];
     }
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
         return [
             "**Audio tip:** This browser doesn't support built-in speech playback — try Chrome or Edge.",
-            language,
+            langLabel,
         ];
     }
     try {
@@ -78,7 +104,7 @@ SPEAK_SMOOTH_JS = """
         // Cancel any in-progress speech so rapid clicks never overlap or queue up.
         synth.cancel();
 
-        const isMandarin = (language || "").toLowerCase().includes("mandarin");
+        const isMandarin = langLabel.toLowerCase().includes("mandarin");
         const targetLang = isMandarin ? "zh-CN" : "en-US";
         const langPrefix = isMandarin ? "zh" : "en";
 
@@ -110,12 +136,12 @@ SPEAK_SMOOTH_JS = """
             if (!match && isMandarin) {
                 return [
                     "**Playing smooth version:** Note — this browser doesn't have a Mandarin (`zh-CN`) voice installed, so playback may sound off or silent.",
-                    language,
+                    langLabel,
                 ];
             }
             return [
                 `**Playing smooth version** (${targetLang}) — click again anytime to replay.`,
-                language,
+                langLabel,
             ];
         }
 
@@ -135,25 +161,25 @@ SPEAK_SMOOTH_JS = """
         setTimeout(fireOnce, 350);
         return [
             `**Playing smooth version** (${targetLang}) — loading browser voice...`,
-            language,
+            langLabel,
         ];
     } catch (_err) {
         return [
             "**Audio tip:** Couldn't start browser speech playback on this device.",
-            language,
+            langLabel,
         ];
     }
 }
 """
 
 STOP_TTS_JS = """
-(_smoothText, language) => {
+(_smoothText, resultLanguage) => {
     try {
         if (typeof window !== "undefined" && "speechSynthesis" in window) {
             window.speechSynthesis.cancel();
         }
     } catch (_err) {}
-    return ["**Playback stopped.**", language];
+    return ["**Playback stopped.**", resultLanguage || "English"];
 }
 """
 
@@ -185,14 +211,25 @@ def _safe_cleanup(filepath: str | None) -> None:
         pass
 
 
-def _echo_tts_status(status_msg: str, _language: str) -> str:
+def _echo_tts_status(status_msg: str, _result_language: str) -> str:
     """Receive client-side TTS status text from JS and display it in the status banner."""
     return status_msg
 
 
-def run_demo_sample(language: str, tone: str) -> tuple[str, str, str, str]:
+def pick_practice_prompt(language: str, last_prompt: str = "") -> tuple[str, str]:
     """
-    Populate the 3-part UI with a matching Demo Mode sample.
+    Pick a random static speaking prompt for the selected language (zero API calls).
+    Avoids repeating the exact same prompt back-to-back.
+    """
+    pool = PRACTICE_PROMPTS.get(language, PRACTICE_PROMPTS["English"])
+    candidates = [p for p in pool if p != last_prompt] or pool
+    chosen = random.choice(candidates)
+    return f"**Try saying:** {chosen}", chosen
+
+
+def run_demo_sample(language: str, tone: str) -> tuple[str, str, str, str, str, str]:
+    """
+    Populate the 3-part UI with a matching Demo Mode sample and sync result language state.
     Makes ZERO API calls so it works cleanly with no mic and no API key.
     """
     result = get_demo_result(language=language, tone=tone)
@@ -202,6 +239,8 @@ def run_demo_sample(language: str, tone: str) -> tuple[str, str, str, str]:
         result.transcript,
         result.smoother_phrasing,
         _format_tips(result.pronunciation_tips),
+        language,
+        language,
     )
 
 
@@ -212,12 +251,14 @@ def coach_clip(
 ):
     """
     Read temp audio bytes, call the Gemini coach, delete the temp file in `finally:`,
-    and clear the audio widget via `gr.update(value=None)` so double-clicking won't
-    try to re-read a deleted temp file.
+    clear the audio widget via `gr.update(value=None)`, and sync result language state
+    so TTS playback always matches the smooth text currently on screen.
     """
     if not audio_path:
         return (
             "No audio yet — hit the mic button and say a quick sentence (or click *Try sample*).",
+            gr.update(),
+            gr.update(),
             gr.update(),
             gr.update(),
             gr.update(),
@@ -232,6 +273,8 @@ def coach_clip(
                 gr.update(),
                 gr.update(),
                 gr.update(value=None),
+                gr.update(),
+                gr.update(),
             )
 
         file_size = os.path.getsize(audio_path)
@@ -242,6 +285,8 @@ def coach_clip(
                 gr.update(),
                 gr.update(),
                 gr.update(value=None),
+                gr.update(),
+                gr.update(),
             )
 
         if file_size > MAX_AUDIO_BYTES:
@@ -251,6 +296,8 @@ def coach_clip(
                 gr.update(),
                 gr.update(),
                 gr.update(value=None),
+                gr.update(),
+                gr.update(),
             )
 
         with open(audio_path, "rb") as audio_file:
@@ -272,6 +319,8 @@ def coach_clip(
             result.smoother_phrasing,
             _format_tips(result.pronunciation_tips),
             gr.update(value=None),
+            language,
+            language,
         )
     finally:
         # Always remove temporary recording before returning to Gradio so zero audio stays on disk.
@@ -291,6 +340,12 @@ def build_app() -> gr.Blocks:
         theme=theme,
         css=CUSTOM_CSS,
     ) as demo:
+        # Authoritative session state for the language of the smooth text currently on screen
+        # + hidden mirror so client-side Web Speech JS can read it synchronously on click.
+        last_result_lang_state = gr.State("English")
+        last_result_lang_client = gr.Textbox(value="English", visible=False)
+        last_prompt_state = gr.State("")
+
         with gr.Column(elem_classes=["speakclean-wrap"]):
             gr.HTML(
                 """
@@ -316,6 +371,13 @@ def build_app() -> gr.Blocks:
                     choices=TONE_CHOICES,
                     value=TONE_CHILL,
                     label="Vibe / Tone",
+                )
+
+            with gr.Row():
+                prompt_btn = gr.Button("Need something to say?", variant="secondary", size="sm", scale=1)
+                prompt_display = gr.Markdown(
+                    value="*Click **Need something to say?** for a quick 1-sentence speaking starter.*",
+                    elem_classes=["prompt-box"],
                 )
 
             audio_input = gr.Audio(
@@ -354,28 +416,49 @@ def build_app() -> gr.Blocks:
                 "<sub>Privacy note: clips are processed in memory, deleted right after, and cleared from the recorder — nothing is saved in this folder.</sub>"
             )
 
+            prompt_btn.click(
+                fn=pick_practice_prompt,
+                inputs=[language_picker, last_prompt_state],
+                outputs=[prompt_display, last_prompt_state],
+            )
+
             submit_btn.click(
                 fn=coach_clip,
                 inputs=[audio_input, language_picker, tone_picker],
-                outputs=[status_banner, transcript_out, smooth_out, tips_out, audio_input],
+                outputs=[
+                    status_banner,
+                    transcript_out,
+                    smooth_out,
+                    tips_out,
+                    audio_input,
+                    last_result_lang_state,
+                    last_result_lang_client,
+                ],
             )
 
             sample_btn.click(
                 fn=run_demo_sample,
                 inputs=[language_picker, tone_picker],
-                outputs=[status_banner, transcript_out, smooth_out, tips_out],
+                outputs=[
+                    status_banner,
+                    transcript_out,
+                    smooth_out,
+                    tips_out,
+                    last_result_lang_state,
+                    last_result_lang_client,
+                ],
             )
 
             speak_btn.click(
                 fn=_echo_tts_status,
-                inputs=[smooth_out, language_picker],
+                inputs=[smooth_out, last_result_lang_client],
                 outputs=[status_banner],
                 js=SPEAK_SMOOTH_JS,
             )
 
             stop_btn.click(
                 fn=_echo_tts_status,
-                inputs=[smooth_out, language_picker],
+                inputs=[smooth_out, last_result_lang_client],
                 outputs=[status_banner],
                 js=STOP_TTS_JS,
             )
